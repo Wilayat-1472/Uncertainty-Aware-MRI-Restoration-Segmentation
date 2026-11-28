@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>UAR-Seg · MRI workspace</title>
+  <link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
+</head>
+<body>
+  <header><a class="brand" href="/" aria-label="UAR-Seg home"><span class="brand-icon">U</span> UAR<span class="brand-light">SEG</span></a><span class="header-label">MRI restoration & segmentation</span><span class="local-badge">Local workspace</span></header>
+  <main>
+    <div class="intro"><div><p class="eyebrow">IMAGING WORKSPACE</p><h1>A clearer view of your MRI.</h1><p class="lead">Inspect a volume, explore pipeline outputs, and export your results.</p></div><span class="version">Research preview · v0.1</span></div>
+    <div class="notice"><span class="notice-icon" aria-hidden="true">i</span><p><strong>Placeholder pipeline</strong> — restoration currently copies the scan; segmentation and uncertainty maps contain zeros. Trained weights are not yet connected to inference.</p></div>
+    <div class="workspace">
+      <aside>
+        <section class="card source-card"><div class="section-heading"><h2>Scan source</h2><span class="chip">NIfTI</span></div><p class="muted">Load a 3D volume to get started.</p>
+          <label class="upload" id="drop-zone" for="scan-file"><span class="upload-icon" aria-hidden="true">+</span><strong id="file-label">Choose an MRI volume</strong><span>or drop your file here</span><small>.nii or .nii.gz · up to 256 MB</small></label><input id="scan-file" type="file" accept=".nii,.gz" class="sr-only">
+          <button id="run" class="button primary" disabled>Run pipeline</button><div class="divider"><span>or explore</span></div><button id="sample" class="button secondary">Load included sample</button>
+          <p id="status" class="status" role="status" aria-live="polite">Ready for a scan.</p><p id="error" class="error" role="alert" hidden></p>
+        </section>
+        <section class="card details"><h2>Volume details</h2><dl><dt>File</dt><dd id="detail-name">—</dd><dt>Dimensions</dt><dd id="detail-shape">—</dd><dt>Voxel spacing</dt><dd id="detail-spacing">—</dd><dt>Pipeline</dt><dd>Placeholder · CPU</dd></dl></section>
+        <p class="privacy">Your scan is processed by the local Python server. No external service is used.</p>
+      </aside>
+      <div class="results-column">
+        <section class="card viewer-card"><div class="viewer-heading"><div><p class="eyebrow">VOLUME EXPLORER</p><h2 id="viewer-title">Slice viewer</h2></div><label class="axis-label">Plane<select id="axis" disabled><option value="2">Axis 2 · XY</option><option value="1">Axis 1 · XZ</option><option value="0">Axis 0 · YZ</option></select></label></div>
+          <div class="view-tabs" role="group" aria-label="Output view"><button data-view="input" class="active" aria-pressed="true" disabled>Original</button><button data-view="restored" aria-pressed="false" disabled>Restored</button><button data-view="segmentation" aria-pressed="false" disabled>Segmentation</button><button data-view="restoration_uncertainty" aria-pressed="false" disabled>Restoration uncertainty</button><button data-view="segmentation_uncertainty" aria-pressed="false" disabled>Segmentation uncertainty</button></div>
+          <div class="image-stage"><div id="empty-state"><div class="scan-art" aria-hidden="true"><span></span><span></span><span></span><span></span></div><h3>Your scan, in focus.</h3><p>Upload a volume or load the included sample<br>to browse its slices and pipeline outputs.</p></div><img id="slice-image" alt="MRI slice" hidden><span id="slice-stamp" hidden></span><div id="busy" hidden><span class="spinner"></span><strong>Processing volume</strong><span>Preparing slices and output files…</span></div></div>
+          <div class="slice-controls"><label for="slice">Slice <output id="slice-number">—</output></label><input id="slice" type="range" min="0" max="1" value="0" disabled><span id="slice-total">—</span></div><p class="viewer-note" id="viewer-note">Slices are shown in native voxel axes. Orientation is not standardized to anatomical planes.</p>
+        </section>
+        <div class="metrics"><article class="card metric"><p>Restoration uncertainty</p><strong id="rest-metric">—</strong><span>Mean across the volume</span></article><article class="card metric"><p>Segmentation uncertainty</p><strong id="seg-metric">—</strong><span>Mean across the volume</span></article><article class="card metric"><p>Foreground labels</p><strong id="labels-metric">—</strong><span>Excluding background</span></article></div>
+        <section class="card export"><div><h2>Take your results with you</h2><p class="muted">NIfTI volumes preserve the source affine and voxel spacing.</p></div><div class="export-actions"><label class="sr-only" for="download-kind">Output to download</label><select id="download-kind" disabled><option value="segmentation">Segmentation · NIfTI</option><option value="restored">Restored volume · NIfTI</option><option value="restoration_uncertainty">Restoration uncertainty · NIfTI</option><option value="segmentation_uncertainty">Segmentation uncertainty · NIfTI</option><option value="summary">Summary · CSV</option></select><button id="download" class="button secondary" disabled>Download</button></div></section>
+      </div>
+    </div>
+    <footer><span>UAR-Seg / Uncertainty-Aware MRI Restoration & Segmentation</span><span>Local research interface</span></footer>
+  </main>
+</body>
+</html>
