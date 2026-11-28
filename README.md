@@ -2,7 +2,7 @@
 
 **UAR-Seg** studies how MRI restoration affects downstream anatomical segmentation
 and whether task-aware uncertainty can identify restoration-induced failures.
-It includes the research notebook, trained CPU checkpoints, benchmark results,
+It includes the Google Colab research notebook, trained checkpoints exported for CPU use, benchmark results,
 a command-line runner, and a local browser interface for five-organ inference.
 
 The implementation follows the **final v2 experiment** in the
@@ -10,9 +10,25 @@ The implementation follows the **final v2 experiment** in the
 The interface and CLI load the trained weights and compute all four experimental
 pipelines. Missing or incompatible checkpoints raise an error.
 
-## Getting started
+## Research environment: Google Colab GPU
 
-The project has been validated on **Linux with Python 3.12.3 and CPU PyTorch**.
+The research notebook was developed and executed in **Google Colab with a GPU
+runtime**. Model training and the reported research evaluations used CUDA in
+that Colab runtime. The notebook metadata specifies `accelerator: GPU`, and its
+saved execution output confirms `Using device: cuda`.
+
+To run the research workflow, open the
+[notebook](notebooks/Uncertainty_Aware_MRI_Restoration_for_Robust_Anatomical_Segmentation.ipynb)
+in Google Colab, select a GPU hardware accelerator in the runtime settings, and
+run the cells in sequence. The notebook uses `/content` paths for the dataset,
+slice cache, checkpoints, and evaluation artifacts. It exports the trained
+weights into a portable CPU bundle for the separate local application.
+
+## Local setup: CPU inference
+
+The **local interface and CLI** have been validated on **Linux with Python 3.12.3
+and CPU PyTorch**. This local validation is separate from the Colab GPU research
+runtime and does not describe the hardware used to produce the benchmark.
 Run the following from the repository root:
 
 ```bash
@@ -87,8 +103,8 @@ To simulate severe Rician noise, add `--degradation rician --severity 3`.
 | `--threads` | `4` | CPU inference threads |
 
 Changing the MC count, seed, threshold, or degradation changes the experiment.
-The local runner executes on CPU; the notebook retains the original training
-and evaluation workflow.
+The local runner executes on CPU. The original training and evaluation workflow
+was executed in the notebook on Google Colab with a GPU runtime.
 
 ## Output files
 
@@ -195,7 +211,9 @@ does not recreate the notebook's historical random-number state.
 Uploaded scans have no ground-truth masks in the local workflow. Consequently,
 the interface does not report Dice, HD95, PSNR, or SSIM for new scans. Reproduce
 the research benchmark with the notebook, dataset, and cached split files.
-Its Colab/Kaggle paths require configuration for a different environment.
+The original execution environment was Google Colab GPU with `/content` paths.
+Although the export code also contains Kaggle path fallbacks, running outside
+Colab requires environment-specific path and runtime configuration.
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v

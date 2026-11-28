@@ -2,6 +2,9 @@
 
 Reference: [research notebook](../notebooks/Uncertainty_Aware_MRI_Restoration_for_Robust_Anatomical_Segmentation.ipynb).
 This document describes the notebook’s final v2 experiment and its local inference port.
+The research notebook was executed in Google Colab with a GPU runtime (CUDA).
+The exported CPU bundle supports the separate local interface and CLI; local CPU
+validation is not the execution environment of the reported research benchmark.
 
 ## Dataset and preprocessing
 
