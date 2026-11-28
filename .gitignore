@@ -17,3 +17,4 @@ results/*.nii
 results/*.nii.gz
 results/*_metadata.json
 results/*_slice_audit.csv
+.ipynb_checkpoints/

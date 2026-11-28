@@ -1,127 +1,25 @@
-# Uncertainty-Aware MRI Restoration & Segmentation (UAR-Seg)
+# Uncertainty-Aware MRI Restoration & Segmentation
 
-This repository follows [Uncertainty_Aware_MRI_Restoration_for_Robust_Anatomical_Segmentation.ipynb](notebooks/Uncertainty_Aware_MRI_Restoration_for_Robust_Anatomical_Segmentation.ipynb).
-The notebook is the reference for training, preprocessing, degradation simulation,
-and evaluation. The CLI and local interface run its exported trained weights.
+**UAR-Seg** studies how MRI restoration affects downstream anatomical segmentation
+and whether task-aware uncertainty can identify restoration-induced failures.
+It includes the research notebook, trained CPU checkpoints, benchmark results,
+a command-line runner, and a local browser interface for five-organ inference.
 
-The research question is whether MRI restoration helps downstream segmentation,
-when it harms organ boundaries, and whether task-aware uncertainty can identify
-those cases. The final saved results show useful noise recovery, but limited
-failure detection. They do not establish a reliable safety gate.
+The implementation follows the **final v2 experiment** in the
+[research notebook](notebooks/Uncertainty_Aware_MRI_Restoration_for_Robust_Anatomical_Segmentation.ipynb).
+The interface and CLI load the trained weights and compute all four experimental
+pipelines. Missing or incompatible checkpoints raise an error.
 
-## Dataset and preprocessing
+## Getting started
 
-The notebook downloads TotalSegmentator MRI v3.0.0, inspects 1,296 examinations,
-and retains 768 abdominal examinations with at least 200 foreground voxels in
-any target organ. The retained official split is 699 train and 69 test scans.
-It uses a source-stratified subset of complete five-organ scans: 140 training
-patients and 30 validation patients, with all 69 retained test patients held out.
-
-The five classes, in saved bundle order, are:
-
-| Label | Organ |
-| --- | --- |
-| 0 | Background |
-| 1 | Liver |
-| 2 | Spleen |
-| 3 | Left kidney |
-| 4 | Right kidney |
-| 5 | Stomach |
-
-Notebook cell 4 reorients each volume to RAS+, clips and scales the whole volume
-using its 0.5th and 99.5th intensity percentiles to `[0, 1]`, and resizes each
-axial slice to 192×192 with OpenCV linear interpolation. Three adjacent slices
-form a `[3, 192, 192]` input. Labels use nearest-neighbor interpolation. There
-is no z-score normalization or fixed-millimeter resampling in that cell.
-
-Up to ten organ-containing, non-boundary slices are selected per scan using
-ground-truth masks (at least 150 foreground pixels). Saved counts are 1,397
-training, 300 validation, and 690 test slices. The cache stores float16 inputs,
-which are converted back to float32 for inference.
-
-## Models and four pipelines
-
-The exported `models/uar_seg_cpu_bundle.joblib` contains `seg_clean`, `seg_aug`,
-`restorer`, `img_size=192`, and the five-organ list. The final v2 segmenters
-use base width 32; the MC residual restorer uses base width 24 and Dropout2d
-probability 0.15. The loader validates checkpoint keys and shapes; missing or
-incompatible weights raise an error rather than producing placeholder masks.
-
-| Pipeline | Notebook behavior |
-| --- | --- |
-| A | Clean-trained `SegUNet25D` directly on the input triplet |
-| B | Degradation-augmented `SegUNet25D` directly on the input triplet |
-| C | Six stochastic restored triplets → clean segmenter → mean class probabilities → argmax |
-| D | Select B when C's slice task uncertainty is at or above the threshold; otherwise select C |
-
-For C, each of the triplet's channels is restored using the notebook's local
-channel windows `[0,0,1]`, `[0,1,2]`, and `[1,2,2]`. BatchNorm stays in evaluation
-mode while restorer Dropout2d is enabled. Predictive entropy is
-`-sum(mean_probs * log(mean_probs + 1e-6))`; epistemic variance is the sum of
-sample class-probability variances. The gate score averages
-`entropy + 2 * variance` over `(pred_C > 0) | (pred_A > 0)`. If that region is
-empty, it uses the whole-slice mean entropy, as in notebook cell 15.
-
-The D threshold is **0.28185319900512695**, the 75th percentile of task uncertainty
-on the saved *degraded test rows*. This is the final v2 rule, not the earlier
-80th-percentile restoration-std rule. It is test-derived and is not an
-independently calibrated threshold for new scans.
-
-## Degradations and training
-
-Cell 5 implements the following deterministic simulations when a seed is given:
-
-- Rician noise: sigma 0.04, 0.08, or 0.13 for severity 1, 2, or 3.
-- Low resolution: spatial area downsampling by 2, 3, or 4, followed by cubic
-  upsampling. This is not a k-space or explicit motion simulation.
-- Bias field: a smooth multiplicative field with strengths 0.25, 0.45, or 0.65.
-- Composite: bias, then low resolution at `max(1, severity - 1)`, then Rician noise.
-
-The notebook first trains base-24 segmenters for 15 epochs, then trains the
-final base-32 v2 segmenters for 35 epochs with AdamW, cosine scheduling, and a
-present-organ Dice + cross-entropy loss. The restorer trains for 15 epochs with
-L1 + 0.25 × Sobel edge loss. Cell 17 exports the v2 segmentation checkpoints
-when available, with earlier checkpoints as a fallback.
-
-## Saved final benchmark
-
-Cell 15 evaluates six conditions over 690 slices: clean, Rician severity 2,
-Rician severity 3, low-resolution severity 3, bias severity 3, and composite
-severity 3. `results/uar_seg_v2_results.csv` has 4,140 rows from 69 test subjects.
-The Rician row below pools both severities, matching the notebook summary.
-Dice is averaged over organs present in the ground truth; HD95 uses pixel
-spacing with a 50 mm penalty for an empty prediction or ground truth.
-
-| Degradation | Dice A | Dice B | Dice C | Dice D | HD95 A (mm) | HD95 C (mm) | HD95 D (mm) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Clean | 0.6052 | 0.6062 | 0.6038 | 0.6126 | 32.8388 | 32.9481 | 32.8360 |
-| Rician | 0.2792 | 0.5637 | 0.4440 | 0.4495 | 98.2294 | 49.7875 | 49.1007 |
-| Low resolution | 0.4349 | 0.5604 | 0.4434 | 0.5279 | 48.4293 | 48.1589 | 42.4377 |
-| Bias | 0.6014 | 0.6046 | 0.6026 | 0.6102 | 32.2914 | 32.3315 | 32.8017 |
-| Composite | 0.1304 | 0.4954 | 0.2691 | 0.2826 | 110.6229 | 68.6188 | 67.5403 |
-
-Restoration improves the clean-trained baseline under noise, but Pipeline B
-outperforms C and D on the pooled Rician and composite conditions. Restoration
-harms Dice by more than 0.02 relative to A on **412/3,450 degraded rows (11.9%)**.
-Task uncertainty AUROC is **0.4533** for restoration harm and **0.5911** for severe
-segmentation failure (Dice C < 0.55). These are limited detection results.
-
-Recompute these values and the D routing from the saved CSV:
+The project has been validated on **Linux with Python 3.12.3 and CPU PyTorch**.
+Run the following from the repository root:
 
 ```bash
-.venv/bin/python scripts/audit_results.py
-```
+git clone https://github.com/Wilayat-1472/Uncertainty-Aware-MRI-Restoration-Segmentation.git
+cd Uncertainty-Aware-MRI-Restoration-Segmentation
 
-The CSV was saved before the notebook adds D columns, so the audit script
-reconstructs them using the notebook rule. The supplied figure in
-`assets/uar_seg_clinical_audit.png` shows selected Rician success/harm examples.
-
-## Setup in this project's virtual environment
-
-From the project directory:
-
-```bash
-python -m venv .venv  # Only if it does not exist.
+python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip --timeout 120 --retries 10
 python -m pip install 'torch>=2.2.0' --index-url https://download.pytorch.org/whl/cpu --timeout 120 --retries 10
@@ -129,42 +27,44 @@ python -m pip install -r requirements.txt --timeout 120 --retries 10
 python -m pip check
 ```
 
-Install CPU PyTorch first to avoid CUDA downloads. For GPU experimentation,
-choose the appropriate build from the [PyTorch installer](https://pytorch.org/get-started/locally/).
-The provided local inference code runs on CPU. OpenCV is required for notebook
-preprocessing; scikit-image supports the notebook's image-quality metrics.
-MONAI is not used by this notebook. `requirements-core.txt` lists the non-PyTorch
-base dependencies; use the full requirements for inference and notebook work.
+Installing the CPU PyTorch build first avoids CUDA dependency downloads. All
+commands below use this project's `.venv` explicitly. OpenCV provides the
+notebook's resizing and degradation operations; scikit-image supports its
+image-quality evaluation. MONAI is not used by this workflow.
 
-## Local interface
+The repository includes a trained bundle at `models/uar_seg_cpu_bundle.joblib`
+and a sample volume at `samples/sample_s0630.nii`. Training the models again
+is not required to use the local interface or CLI.
+
+## Browser interface
 
 ```bash
 .venv/bin/python app.py
 ```
 
-Open **http://127.0.0.1:8501** (or use `--port 8502`). Upload a 3D `.nii` or
-`.nii.gz` volume, or load the included sample. Choose the exported segmentation
-pipeline and optionally simulate a degradation. All four masks are computed
-and available for comparison. Full-volume CPU processing with six MC passes
-can take several minutes; the interface prevents concurrent runs.
+Open **http://127.0.0.1:8501**. Use `--port 8502` to select another port.
 
-Browse the raw scan, normalized model input, restored image, A/B/C/D masks,
-MC restoration standard deviation, and C predictive entropy. Label colors are
-fixed by organ. Uncertainty displays use fixed scales across slices. The C
-entropy map describes C even when D selects B; it is not D's confidence map.
+1. Upload a 3D `.nii` or `.nii.gz` volume, or select **Load included sample**.
+2. Choose the primary segmentation pipeline and, optionally, a simulated
+   degradation and severity.
+3. Run inference and browse the normalized input, restoration, A/B/C/D masks,
+   restoration standard deviation, and predictive entropy.
+4. Download the NIfTI outputs, summary CSV, slice-level gate audit, or run metadata.
 
-Each run saves source-geometry NIfTI volumes, `summary.csv`, `slice_audit.csv`,
-and `metadata.json` in `results/interface/<run-id>/`. The gate audit records
-canonical axial slice indices, task scores, and B/C routing. Outputs preserve
-the input affine and spacing; the viewer uses the source voxel axes.
-Restored and processed-input intensities are normalized, not scanner units.
+All four pipelines are computed for comparison. The primary selection determines
+which mask is exported as `segmentation.nii.gz`. Full-volume CPU inference with
+six Monte Carlo passes can take several minutes. The server permits one
+inference run at a time.
 
-Processing is local, bound to `127.0.0.1`, with no external inference service.
-Uploads are limited to 256 MB and 32 million voxels; 4D scans and non-finite
-values are rejected. Stop with Ctrl+C. Results persist on disk, while session
-download links expire on restart. The local server has no multi-user login.
+Processing remains local to the Python server, which binds to `127.0.0.1`.
+Uploads are limited to **256 MB** and **32 million voxels**. Only non-empty,
+finite 3D volumes are accepted. Stop the server with **Ctrl+C**. Output files
+remain on disk; download links from the session expire after a server restart.
+The server is intended for local use and does not provide multi-user login.
 
-## CLI
+## Command-line inference
+
+Run the included scan through the uncertainty-gated pipeline:
 
 ```bash
 .venv/bin/python predict.py \
@@ -174,54 +74,164 @@ download links expire on restart. The local server has no multi-user login.
   --output-dir results
 ```
 
-To simulate the notebook's severe Rician condition, add
-`--degradation rician --severity 3`. Defaults are six MC samples, random seed 42,
-four CPU threads, and the test-derived threshold above. `--mc-samples`,
-`--gate-threshold`, `--seed`, and `--threads` are available for explicit experiments.
-Changing them changes the experiment.
+To simulate severe Rician noise, add `--degradation rician --severity 3`.
 
-The CLI prefixes files with the sample name: `sample_s0630_segmentation.nii.gz`
-is the selected mask (also saved as `_seg.nii.gz` for CLI compatibility); `_segmentation_a` through `_segmentation_d` are the four
-masks. It also saves raw/processed input, restoration, restoration std, C entropy,
-C epistemic variance, summary, slice audit, and run metadata.
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--pipeline` | `D` | Primary exported mask: A, B, C, or D |
+| `--degradation` | `clean` | Input unchanged, Rician noise, low resolution, bias, or composite |
+| `--severity` | `2` | Simulated degradation severity: 1, 2, or 3 |
+| `--mc-samples` | `6` | Monte Carlo restoration passes |
+| `--gate-threshold` | `0.28185319900512695` | Slice-level B/C routing threshold |
+| `--seed` | `42` | Local Monte Carlo random seed |
+| `--threads` | `4` | CPU inference threads |
 
-## Reproduction limits and source map
+Changing the MC count, seed, threshold, or degradation changes the experiment.
+The local runner executes on CPU; the notebook retains the original training
+and evaluation workflow.
 
-The local runner extends the notebook to whole volumes, including slices without
-organs; it repeats boundary context for first/last slices. The notebook evaluates
-up to ten foreground slices per patient and excludes boundary slices. Local
-simulation seeds use `1000 + canonical_z`, whereas the benchmark uses
-`1000 + test-row index`. Local MC seed 42 makes repeated local runs reproducible;
-it does not reproduce the notebook's historical stochastic RNG state. There are
-no ground-truth masks in the local upload flow, so it does not report Dice,
-HD95, PSNR, or SSIM for a new scan. Reproduce the published benchmark in the
-notebook with the dataset and cached split files, not by treating local
-whole-volume outputs as new benchmark measurements.
+## Output files
 
-See [docs/notebook_alignment.md](docs/notebook_alignment.md) for the cell-to-code
-mapping and [the notebook](notebooks/Uncertainty_Aware_MRI_Restoration_for_Robust_Anatomical_Segmentation.ipynb)
-for the complete training and evaluation sequence. Its Colab/Kaggle paths and
-dataset download commands need environment-specific configuration.
+Interface runs are saved under `results/interface/<run-id>/`. CLI files are
+saved directly in `--output-dir` with the sample name as a prefix.
 
-## Project structure and verification
+| Output | Description |
+| --- | --- |
+| `input.nii.gz` | Original scan in source intensity units |
+| `processed_input.nii.gz` | Normalized model input, including any selected simulation |
+| `restored.nii.gz` | Mean Monte Carlo restored center slices |
+| `segmentation_a.nii.gz` – `segmentation_d.nii.gz` | Masks from all four pipelines |
+| `segmentation.nii.gz` | Selected primary mask |
+| `restoration_uncertainty.nii.gz` | Standard deviation of MC restoration predictions |
+| `segmentation_uncertainty.nii.gz` | Pipeline C predictive entropy |
+| `epistemic_variance.nii.gz` | Pipeline C class-probability variance, summed over classes |
+| `summary.csv` | Aggregate uncertainty, gate counts, and run settings |
+| `slice_audit.csv` | Canonical axial indices, task scores, flags, and B/C routing |
+| `metadata.json` | Geometry, normalization limits, model checksum, seed, and provenance |
 
-```text
-app.py                 Local browser server
-web/                   HTML, CSS, JavaScript interface
-predict.py             CLI
-src/models.py          Notebook U-Net architectures
-src/inference.py       Preprocessing, degradation, MC prediction, gating
-src/run.py             Shared execution and geometry-preserving export
-scripts/audit_results.py  Recompute notebook v2 findings
-notebooks/             Authoritative research workflow
-models/                Trained state-dictionary bundle
-samples/               Included MRI scan
-results/               Research CSVs and generated outputs
-assets/                Notebook audit figure
-tests/                 Notebook parity, geometry, HTTP and export checks
+The CLI also saves the selected mask as `<sample>_seg.nii.gz` for compatibility.
+All exported volumes preserve the source affine and voxel spacing. Processed
+and restored intensities are normalized to `[0, 1]`. Inference operates in RAS+
+orientation, while exports and the slice viewer use the original voxel axes.
+The entropy and variance maps describe **Pipeline C**, including where D selects B.
+
+## Experimental design
+
+The target classes are background, liver, spleen, left kidney, right kidney,
+and stomach, with labels **0–5** in that order.
+
+| Pipeline | Method |
+| --- | --- |
+| **A — Clean baseline** | Clean-trained 2.5D U-Net applied directly to the input triplet |
+| **B — Augmented baseline** | Degradation-augmented 2.5D U-Net applied directly to the input triplet |
+| **C — MC restoration** | Six stochastic restored triplets, followed by the clean segmenter; predictions use mean class probabilities |
+| **D — Uncertainty gate** | Select B when C's task uncertainty meets or exceeds the threshold; otherwise select C |
+
+Preprocessing matches notebook cell 4: RAS+ reorientation, whole-volume
+0.5th–99.5th percentile scaling, OpenCV resizing to **192×192**, and adjacent
+three-slice context. The final segmenters use base width 32. The residual
+restorer uses base width 24 and Dropout2d probability 0.15, with BatchNorm held
+in evaluation mode during MC sampling.
+
+The gate score combines predictive entropy and twice the epistemic variance
+over predicted foreground. Its default threshold is the **75th percentile of
+task uncertainty on the notebook's degraded test rows**. This is an exploratory,
+test-derived threshold; it has not been independently calibrated for new scans.
+
+See [methodology](docs/methodology.md) for the preprocessing, degradation equations,
+training stages, and uncertainty calculation, and
+[notebook alignment](docs/notebook_alignment.md) for the cell-to-code mapping.
+
+## Benchmark results and interpretation
+
+The retained abdominal cohort contains 768 examinations: 699 from the official
+training split and 69 from the official test split. The notebook selects 140
+training patients and 30 validation patients, retaining all 69 test patients.
+It caches 1,397 training, 300 validation, and 690 test slices.
+
+The final CSV contains **4,140 slice-condition evaluations** across clean,
+Rician severity 2, Rician severity 3, low-resolution severity 3, bias severity 3,
+and composite severity 3. The Rician summary below pools both severities,
+matching the notebook. Dice is averaged over organs present in the ground truth.
+
+| Condition | Dice A | Dice B | Dice C | Dice D | HD95 A (mm) | HD95 C (mm) | HD95 D (mm) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Clean | 0.6052 | 0.6062 | 0.6038 | 0.6126 | 32.8388 | 32.9481 | 32.8360 |
+| Rician | 0.2792 | 0.5637 | 0.4440 | 0.4495 | 98.2294 | 49.7875 | 49.1007 |
+| Low resolution | 0.4349 | 0.5604 | 0.4434 | 0.5279 | 48.4293 | 48.1589 | 42.4377 |
+| Bias | 0.6014 | 0.6046 | 0.6026 | 0.6102 | 32.2914 | 32.3315 | 32.8017 |
+| Composite | 0.1304 | 0.4954 | 0.2691 | 0.2826 | 110.6229 | 68.6188 | 67.5403 |
+
+Restoration improves the clean-trained baseline under noise, but the augmented
+baseline B outperforms C and D on pooled Rician and composite conditions.
+Restoration reduces Dice by more than 0.02 relative to A in **412 of 3,450
+degraded evaluations (11.9%)**. Task uncertainty yields AUROC **0.4533** for
+restoration harm and **0.5911** for severe failure, defined as Dice C < 0.55.
+These findings indicate limited failure detection and do not establish a
+reliable safety gate.
+
+Recompute the table, threshold, harm count, and AUROCs:
+
+```bash
+.venv/bin/python scripts/audit_results.py
 ```
+
+The script reconstructs D from `results/uar_seg_v2_results.csv`, which was saved
+before the notebook added the D columns. The
+[audit figure](assets/uar_seg_clinical_audit.png) presents selected Rician success
+and harm examples.
+
+![Selected notebook cases comparing degraded input, MC restoration, task uncertainty, and segmentation](assets/uar_seg_clinical_audit.png)
+
+## Reproducibility and validation
+
+The local runner extends the notebook to full volumes and replicates context
+at boundary slices. The notebook benchmark instead selects up to ten
+organ-containing, non-boundary slices per patient using ground-truth masks.
+Local simulation seeds use `1000 + canonical_z`; the benchmark uses
+`1000 + test-row index`. Seed 42 makes repeated local runs reproducible, but
+does not recreate the notebook's historical random-number state.
+
+Uploaded scans have no ground-truth masks in the local workflow. Consequently,
+the interface does not report Dice, HD95, PSNR, or SSIM for new scans. Reproduce
+the research benchmark with the notebook, dataset, and cached split files.
+Its Colab/Kaggle paths require configuration for a different environment.
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
 .venv/bin/python -m pip check
 ```
+
+The nine automated tests cover notebook architecture and degradation parity,
+the original v2 MC prediction block, gate routing, threshold reconstruction,
+orientation round trips, upload validation, previews, and geometry-preserving
+downloads. The complete included **320×160×240** MRI volume has also completed
+CPU inference with all four pipelines and six MC passes, preserving its source
+geometry. Browser upload, degradation controls, output views, and responsive
+layout have been checked with an excerpt of that scan. These execution checks
+do not constitute a new benchmark evaluation.
+
+## Repository structure
+
+```text
+app.py                       Local HTTP interface
+web/                         Browser HTML, CSS, and JavaScript
+predict.py                   Command-line runner
+src/models.py                Notebook U-Net architectures
+src/inference.py             Preprocessing, MC prediction, and gating
+src/run.py                   Shared execution and NIfTI export
+scripts/audit_results.py      Saved-benchmark audit
+docs/                        Methodology and notebook alignment
+notebooks/                   Reference research notebook
+models/                      Exported trained CPU bundle
+samples/                     Included MRI scan
+results/                     Research CSVs and local outputs
+assets/                      Research audit figure
+tests/                       Automated parity and integration tests
+requirements.txt             Complete dependencies
+requirements-core.txt        Base dependencies excluding PyTorch
+```
+
+The virtual environment, caches, local configuration, uploaded/generated run
+folders, and inference outputs are excluded from version control through
+[`.gitignore`](.gitignore).
