@@ -10,61 +10,36 @@ import logging
 from pathlib import Path
 import shutil
 import tempfile
+import threading
+
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import nibabel as nib
 import numpy as np
-import pandas as pd
+import torch
 from PIL import Image
 
-from predict import load_pipeline
+from src.run import run_inference
 
 ROOT = Path(__file__).resolve().parent
 MAX_UPLOAD = 256 * 1024 * 1024
-MAX_VOXELS = 32_000_000
 VIEWS = {
     "input": "input.nii.gz",
+    "processed_input": "processed_input.nii.gz",
     "restored": "restored.nii.gz",
+    **{f"segmentation_{p}": f"segmentation_{p}.nii.gz" for p in "abcd"},
+    "epistemic_variance": "epistemic_variance.nii.gz",
     "segmentation": "segmentation.nii.gz",
     "restoration_uncertainty": "restoration_uncertainty.nii.gz",
     "segmentation_uncertainty": "segmentation_uncertainty.nii.gz",
 }
-DOWNLOADS = {**VIEWS, "summary": "summary.csv"}
+DOWNLOADS = {**VIEWS, "summary": "summary.csv", "slice_audit": "slice_audit.csv", "metadata": "metadata.json"}
 
 
-def analyze(input_path: Path, output_dir: Path, model_path: Path, name: str) -> dict:
-    image = nib.load(str(input_path))
-    if len(image.shape) != 3 or any(n < 1 for n in image.shape):
-        raise ValueError("Choose a non-empty 3D NIfTI volume. 4D scans are not supported.")
-    if int(np.prod(image.shape, dtype=np.int64)) > MAX_VOXELS:
-        raise ValueError("This volume exceeds the local interface limit of 32 million voxels.")
-    volume = image.get_fdata(dtype=np.float32)
-    if not np.isfinite(volume).all():
-        raise ValueError("The scan contains NaN or infinite voxel values.")
-    pipeline = load_pipeline(model_path)
-    outputs = pipeline.predict(volume)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    for view, data in {"input": volume, **outputs}.items():
-        header = image.header.copy()
-        header.set_data_dtype(data.dtype)
-        nib.save(nib.Nifti1Image(data, image.affine, header), output_dir / VIEWS[view])
-    metrics = {
-        "sample_id": name,
-        "mean_restoration_uncertainty": float(np.mean(outputs["restoration_uncertainty"])),
-        "mean_segmentation_uncertainty": float(np.mean(outputs["segmentation_uncertainty"])),
-    }
-    pd.DataFrame([metrics]).to_csv(output_dir / "summary.csv", index=False)
-    low, high = np.percentile(volume, [1, 99])
-    return {
-        "name": name,
-        "shape": list(image.shape),
-        "spacing": [float(n) for n in image.header.get_zooms()[:3]],
-        "window": [float(low), float(high)],
-        "metrics": metrics,
-        "labels": int(np.count_nonzero(np.unique(outputs["segmentation"]))),
-        "mode": "placeholder",
-    }
+def analyze(input_path: Path, output_dir: Path, model_path: Path, name: str,
+            pipeline="D", degradation="clean", severity=2) -> dict:
+    return run_inference(input_path, output_dir, model_path, name, pipeline, degradation, severity)
 
 
 def slice_png(run_dir: Path, metadata: dict, view: str, axis: int, index: int) -> bytes:
@@ -76,14 +51,20 @@ def slice_png(run_dir: Path, metadata: dict, view: str, axis: int, index: int) -
     selection = [slice(None)] * 3
     selection[axis] = index
     data = np.rot90(np.asarray(image.dataobj[tuple(selection)], dtype=np.float32))
-    if view in ("input", "restored"):
-        low, high = metadata["window"]
+    if view in ("input", "processed_input", "restored"):
+        low, high = metadata["window"] if view == "input" else (0, 1)
         pixels = (np.clip((data - low) / max(high - low, 1e-6), 0, 1) * 255).astype(np.uint8)
         preview = Image.fromarray(pixels)
+    elif view.startswith("segmentation") and view != "segmentation_uncertainty":
+        # Fixed label colors: background, liver, spleen, left/right kidney, stomach.
+        palette = np.array([[0, 0, 0], [255, 103, 107], [244, 193, 68],
+                            [59, 188, 233], [140, 133, 240], [65, 207, 153]], dtype=np.uint8)
+        preview = Image.fromarray(palette[np.clip(data.astype(int), 0, 5)])
     else:
-        scaled = np.clip(data / max(float(np.max(data)), 1e-6), 0, 1)
-        color = np.array([39, 212, 176] if view == "segmentation" else [255, 171, 64])
-        preview = Image.fromarray((scaled[..., None] * color).astype(np.uint8))
+        # Fixed scales make uncertainty comparable between slices (no per-slice autoscale).
+        scale = 1.8 if view == "segmentation_uncertainty" else .15
+        scaled = np.clip(data / scale, 0, 1)
+        preview = Image.fromarray((scaled[..., None] * np.array([255, 171, 64])).astype(np.uint8))
     buffer = BytesIO()
     preview.save(buffer, format="PNG")
     return buffer.getvalue()
@@ -116,7 +97,7 @@ class AppHandler(BaseHTTPRequestHandler):
             self.reply(200, (ROOT / "web" / filename).read_bytes(), mime)
             return
         if url.path == "/api/health":
-            self.json_reply(200, {"status": "ok", "mode": "placeholder"})
+            self.json_reply(200, {"status": "ok", "mode": "notebook_v2"})
             return
         parts = url.path.strip("/").split("/")
         if len(parts) != 4 or parts[:2] != ["api", "runs"] or parts[2] not in self.server.runs:
@@ -150,8 +131,15 @@ class AppHandler(BaseHTTPRequestHandler):
         if url.path not in ("/api/analyze", "/api/sample"):
             self.json_reply(404, {"error": "Unknown endpoint."})
             return
+        if not self.server.processing_lock.acquire(blocking=False):
+            self.json_reply(409, {"error": "A scan is already running. Wait for it to finish."})
+            return
         run_dir = None
         try:
+            options = parse_qs(url.query)
+            pipeline = options.get("pipeline", ["D"])[0]
+            degradation = options.get("degradation", ["clean"])[0]
+            severity = int(options.get("severity", ["2"])[0])
             if url.path == "/api/sample":
                 candidates = sorted((ROOT / "samples").glob("*.nii*"))
                 if not candidates:
@@ -179,7 +167,7 @@ class AppHandler(BaseHTTPRequestHandler):
                                 raise ValueError("The upload was interrupted. Try again.")
                             target.write(chunk)
                             remaining -= len(chunk)
-                metadata = analyze(source, run_dir, self.server.model_path, name)
+                metadata = analyze(source, run_dir, self.server.model_path, name, pipeline, degradation, severity)
             metadata["id"] = run_id
             self.server.runs[run_id] = (run_dir, metadata)
             self.json_reply(200, metadata)
@@ -188,11 +176,15 @@ class AppHandler(BaseHTTPRequestHandler):
                 shutil.rmtree(run_dir, ignore_errors=True)
             logging.exception("Could not process scan")
             self.json_reply(400, {"error": f"Could not process the scan: {exc}"})
+        finally:
+            self.server.processing_lock.release()
 
 
 def create_server(port: int = 8501, output_dir: Path | None = None,
                   model_path: Path | None = None) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", port), AppHandler)
+    torch.set_num_threads(4)
+    server.processing_lock = threading.Lock()
     server.runs = {}
     server.output_dir = output_dir or ROOT / "results" / "interface"
     server.model_path = model_path or ROOT / "models" / "uar_seg_cpu_bundle.joblib"

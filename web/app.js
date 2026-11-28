@@ -1,7 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const state = { file: null, run: null, view: "input", busy: false, sliceURL: null, request: 0 };
-const names = { input: "Original", restored: "Restored", segmentation: "Segmentation", restoration_uncertainty: "Restoration uncertainty", segmentation_uncertainty: "Segmentation uncertainty" };
+const names = { processed_input: "Normalized model input", segmentation_a: "A · Clean segmenter", segmentation_b: "B · Augmented segmenter", segmentation_c: "C · MC restored segmenter", segmentation_d: "D · Gated segmentation", input: "Original", restored: "Restored", segmentation: "Segmentation", restoration_uncertainty: "MC restoration standard deviation", segmentation_uncertainty: "C predictive entropy" };
 function error(message = "") { $("error").textContent = message; $("error").hidden = !message; }
 function choose(file) {
   if (state.busy || !file) return;
@@ -27,6 +27,8 @@ function controls(busy) {
   $("run").disabled = busy || !state.file;
   $("sample").disabled = busy;
   $("scan-file").disabled = busy;
+  for (const id of ["pipeline", "degradation"]) $(id).disabled = busy;
+  $("severity").disabled = busy || $("degradation").value === "clean";
   for (const id of ["axis", "slice", "download-kind", "download"]) $(id).disabled = busy || !state.run;
   document.querySelectorAll("[data-view]").forEach((button) => { button.disabled = busy || !state.run; });
 }
@@ -35,20 +37,24 @@ async function processScan(sample) {
   error(); controls(true);
   $("status").textContent = sample ? "Loading included scan and preparing outputs…" : "Uploading scan and preparing outputs…";
   try {
-    const response = await fetch(sample ? "/api/sample" : `/api/analyze?filename=${encodeURIComponent(state.file.name)}`, {
+    const params = new URLSearchParams({ pipeline: $("pipeline").value, degradation: $("degradation").value, severity: $("severity").value });
+    if (!sample) params.set("filename", state.file.name);
+    const response = await fetch(`${sample ? "/api/sample" : "/api/analyze"}?${params}`, {
       method: "POST", headers: { "X-UAR-Request": "1", "Content-Type": "application/octet-stream" }, body: sample ? null : state.file
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Processing failed.");
-    state.run = data; state.view = "input";
+    state.run = data; state.view = "processed_input";
     $("detail-name").textContent = data.name;
+    $("detail-pipeline").textContent = `Pipeline ${data.pipeline} · ${data.metrics.mc_samples} MC passes · CPU`;
+    $("detail-gate").textContent = `${data.metrics.flagged_slices} / ${data.metrics.total_slices} slices routed to B at threshold ${data.metrics.gate_threshold.toFixed(4)}`;
     $("detail-shape").textContent = data.shape.join(" × ");
     $("detail-spacing").textContent = `${data.spacing.map((n) => n.toFixed(2)).join(" × ")} mm`;
     $("rest-metric").textContent = data.metrics.mean_restoration_uncertainty.toFixed(4);
     $("seg-metric").textContent = data.metrics.mean_segmentation_uncertainty.toFixed(4);
     $("labels-metric").textContent = data.labels;
     $("empty-state").hidden = true;
-    $("status").textContent = "Complete. Placeholder outputs are ready to explore.";
+    $("status").textContent = "Complete. Trained A/B/C/D outputs are ready to explore.";
     updateTabs(); resetSlice();
   } catch (exc) { error(exc.message || "Cannot reach the local server. Check that app.py is running."); $("status").textContent = "Scan could not be processed."; }
   finally { controls(false); }
@@ -82,9 +88,13 @@ async function renderSlice() {
   $("slice-number").textContent = index + 1;
   $("viewer-title").textContent = names[state.view];
   $("slice-stamp").textContent = `${names[state.view]} · Axis ${axis} · Slice ${index + 1}`;
-  $("viewer-note").textContent = state.view === "input" || state.view === "restored"
-    ? "Native voxel axes; not standardized anatomical orientation. Display window uses the scan’s 1st–99th intensity percentiles."
-    : "The placeholder pipeline produces all-zero maps. A black slice is expected. Native voxel axes are used.";
+  $("viewer-note").textContent = state.view === "input"
+    ? "Raw source intensities; 1st–99th percentile display window. Inference ran in RAS+; exported volumes and this viewer use the source voxel axes."
+    : state.view.includes("segmentation") && state.view !== "segmentation_uncertainty"
+      ? "Labels: liver, spleen, left kidney, right kidney, stomach. D routes whole canonical axial slices to B when C task uncertainty exceeds the notebook threshold."
+      : state.view === "segmentation_uncertainty"
+        ? "Pipeline C predictive entropy, natural logarithm. The gate combines this with twice the epistemic class-probability variance on predicted foreground."
+        : "Model intensities are normalized to [0, 1] using the scan’s 0.5–99.5 percentiles. Restoration std is across MC center-slice predictions.";
   try {
     const response = await fetch(`/api/runs/${state.run.id}/slice?view=${state.view}&axis=${axis}&index=${index}`);
     if (!response.ok) { const data = await response.json(); throw new Error(data.error); }
@@ -103,3 +113,5 @@ $("download").addEventListener("click", () => {
   link.href = `/api/runs/${state.run.id}/download?kind=${$("download-kind").value}`;
   link.download = ""; link.click();
 });
+
+$("degradation").addEventListener("change", () => { $("severity").disabled = state.busy || $("degradation").value === "clean"; });

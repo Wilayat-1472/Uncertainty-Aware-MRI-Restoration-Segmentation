@@ -2,6 +2,8 @@
 from http.client import HTTPConnection
 from io import BytesIO
 import json
+import joblib
+from model_fixture import make_bundle
 from pathlib import Path
 import tempfile
 import threading
@@ -19,7 +21,9 @@ class InterfaceTests(unittest.TestCase):
         self.affine = np.diag([1.5, 2.0, 3.0, 1.0])
         self.scan = self.root / "scan.nii"
         nib.save(nib.Nifti1Image(np.arange(120, dtype=np.float32).reshape(4, 5, 6), self.affine), self.scan)
-        self.server = create_server(0, self.root / "runs", self.root / "missing.joblib")
+        self.model = self.root / "test_bundle.joblib"
+        joblib.dump(make_bundle(), self.model)
+        self.server = create_server(0, self.root / "runs", self.model)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
@@ -56,7 +60,7 @@ class InterfaceTests(unittest.TestCase):
         output.write_bytes(body)
         image = nib.load(output)
         np.testing.assert_array_equal(image.affine, self.affine)
-        self.assertEqual(image.get_data_dtype(), np.dtype("int16"))
+        self.assertEqual(image.get_data_dtype(), np.dtype("uint8"))
         status, _, body = self.request("GET", f"/api/runs/{run}/download?kind=summary")
         self.assertEqual(status, 200)
         self.assertIn(b"mean_segmentation_uncertainty", body)

@@ -13,3 +13,7 @@ results/interface/
 results/*_seg.nii
 results/*_seg.nii.gz
 results/*_summary.csv
+results/*.nii
+results/*.nii.gz
+results/*_metadata.json
+results/*_slice_audit.csv

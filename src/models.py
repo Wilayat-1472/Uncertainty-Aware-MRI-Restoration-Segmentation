@@ -1,3 +1,4 @@
+"""U-Net architectures from notebook cell 8; v2 segmentation uses base width 32."""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
